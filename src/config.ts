@@ -39,6 +39,31 @@ export interface DefaultMetricsConfig {
     ram: boolean
     disk: boolean
     net: boolean
+    gpu: boolean
+}
+
+// Shared traffic-light scale so the bar, the doughnut and the tooltip agree.
+export const LEVEL_COLORS = { ok: '#22c55e', warn: '#f59e0b', high: '#ef4444', idle: 'rgba(255, 255, 255, 0.4)' } as const;
+
+export function usageColor(pct: number): string {
+    if (pct >= 85) return LEVEL_COLORS.high;
+    if (pct >= 60) return LEVEL_COLORS.warn;
+    return LEVEL_COLORS.ok;
+}
+
+export function tempColor(celsius: number): string {
+    if (celsius >= 85) return LEVEL_COLORS.high;
+    if (celsius >= 72) return LEVEL_COLORS.warn;
+    return LEVEL_COLORS.ok;
+}
+
+/** Data older than three refresh cycles (min 10 s) is shown as stale instead of live. */
+export function isStale(updatedAt: number | undefined, intervalSec: number, now = Date.now()): boolean {
+    return Boolean(updatedAt) && now - (updatedAt as number) > Math.max(10000, intervalSec * 3000);
+}
+
+export function prefersReducedMotion(): boolean {
+    return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 }
 
 export function evaluateColor(value: any, rules?: ColorCondition[], defaultColor: string = '#2ecc71'): string {
@@ -133,7 +158,8 @@ export class ServerStatsConfigProvider extends ConfigProvider {
                     cpu: true,
                     ram: true,
                     disk: true,
-                    net: true
+                    net: true,
+                    gpu: true
                 },
                 showDefaultIcons: true,
                 customMetrics: [] as CustomMetric[] 

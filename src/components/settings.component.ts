@@ -115,6 +115,12 @@ const PRESETS_URL = 'https://raw.githubusercontent.com/kasuganosoras/tabby-serve
                             (ngModelChange)="save()">
                         <label class="form-check-label" for="metricNet" translate>Network Speed</label>
                     </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="metricGpu"
+                            [(ngModel)]="defaultMetricsConfig.gpu"
+                            (ngModelChange)="save()">
+                        <label class="form-check-label" for="metricGpu" translate>GPU Usage</label>
+                    </div>
                 </div>
                 <div class="form-check form-switch">
                     <input class="form-check-input" type="checkbox" id="showDefaultIcons"
@@ -645,7 +651,7 @@ export class ServerStatsSettingsComponent {
 
     get defaultMetricsConfig() {
         if (!this.config.store.plugin.serverStats.defaultMetrics) {
-            this.config.store.plugin.serverStats.defaultMetrics = { cpu: true, ram: true, disk: true, net: true };
+            this.config.store.plugin.serverStats.defaultMetrics = { cpu: true, ram: true, disk: true, net: true, gpu: true };
         }
         return this.config.store.plugin.serverStats.defaultMetrics;
     }
