@@ -5,7 +5,8 @@ import { AppService, ConfigService } from 'tabby-core'
 import { BaseChartDirective } from 'ng2-charts'
 import { ChartConfiguration, ChartData, ChartType } from 'chart.js'
 import { StatsService } from '../services/stats.service'
-import { CustomMetric, evaluateColor, formatFontAwesomeIcon, getSvgPresetPath, isUrlOrDataUri, isFaIcon, DEFAULT_METRIC_ICONS } from '../config'
+import { CustomMetric, evaluateColor, formatFontAwesomeIcon, getSvgPresetPath, isUrlOrDataUri, isFaIcon, isStale, prefersReducedMotion, tempColor, usageColor, DEFAULT_METRIC_ICONS } from '../config'
+import { formatMiB } from '../gpu'
 
 @Component({
     selector: 'server-stats-floating-panel',
@@ -15,6 +16,8 @@ import { CustomMetric, evaluateColor, formatFontAwesomeIcon, getSvgPresetPath, i
              (mousedown)="startDrag($event)"
              [style.top.px]="pos.y" 
              [style.left.px]="pos.x" 
+             [class.stale]="stale"
+             [title]="freshnessText"
              [style.background]="styleConfig.background"
              [style.flex-direction]="styleConfig.layout === 'vertical' ? 'column' : 'row'">
             
@@ -42,6 +45,24 @@ import { CustomMetric, evaluateColor, formatFontAwesomeIcon, getSvgPresetPath, i
                 </div>
                 <canvas baseChart [data]="memData" [options]="chartOptions" [type]="doughnutChartType"></canvas>
                 <div class="chart-value">{{currentStats.mem | number:'1.0-0'}}%</div>
+            </div>
+
+            <!-- GPU -->
+            <div class="chart-wrapper" 
+                 *ngIf="showGpu"
+                 [title]="gpuTooltip"
+                 [style.width.px]="styleConfig.size" 
+                 [style.height.px]="styleConfig.size">
+                <div class="chart-label">
+                    <i *ngIf="showDefaultIcons" [class]="getIconClass(defaultIcons.gpu)" style="margin-right: 3px;"></i>
+                    <span>{{ 'GPU' | translate }}</span>
+                    <span class="badge-count" *ngIf="currentStats.gpu.count > 1">×{{ currentStats.gpu.count }}</span>
+                </div>
+                <canvas baseChart [data]="gpuData" [options]="chartOptions" [type]="doughnutChartType"></canvas>
+                <div class="chart-value">{{ currentStats.gpu.util | number:'1.0-0' }}%</div>
+                <div class="chart-sub" *ngIf="currentStats.gpu.memTotal > 0">
+                    {{ mib(currentStats.gpu.memUsed) }}/{{ mib(currentStats.gpu.memTotal) }}<ng-container *ngIf="currentStats.gpu.temp > 0"> · <span [style.color]="heatColor(currentStats.gpu.temp)">{{ currentStats.gpu.temp | number:'1.0-0' }}°</span></ng-container>
+                </div>
             </div>
 
             <!-- 磁盘 -->
@@ -134,7 +155,14 @@ import { CustomMetric, evaluateColor, formatFontAwesomeIcon, getSvgPresetPath, i
             color: white;
             cursor: move;
             user-select: none;
+            font-variant-numeric: tabular-nums;
+            transition: opacity 0.3s ease, box-shadow 0.2s ease;
         }
+        .stats-container:hover { box-shadow: 0 12px 36px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.08); }
+        .stats-container.stale { opacity: 0.55; }
+        .chart-sub { position: absolute; bottom: 4cqw; left: 0; right: 0; text-align: center; font-size: 10cqw; font-family: monospace; color: rgba(255,255,255,0.6); pointer-events: none; white-space: nowrap; }
+        .badge-count { font-size: 0.8em; opacity: 0.75; }
+        @media (prefers-reduced-motion: reduce) { .stats-container { transition: none; } }
         .chart-wrapper { position: relative; display: flex; flex-direction: column; align-items: center; container-type: inline-size; }
         
         .chart-label { font-size: 12cqw; font-weight: bold; margin-bottom: 2cqw; color: #aaa; pointer-events: none; margin-top: 5cqw; display: inline-flex; align-items: center; justify-content: center; gap: 3px; }
@@ -196,12 +224,13 @@ export class ServerStatsFloatingPanelComponent implements OnInit, OnDestroy {
     public chartOptions: ChartConfiguration<'doughnut'>['options'] = {
         responsive: true, maintainAspectRatio: false, cutout: '75%', 
         plugins: { legend: { display: false }, tooltip: { enabled: false } },
-        animation: { duration: 0 },
+        animation: prefersReducedMotion() ? false : { duration: 450, easing: 'easeOutCubic' },
         events: [] 
     }
     public cpuData = this.createChartData('#e74c3c')
     public memData = this.createChartData('#f1c40f')
     public diskData = this.createChartData('#3498db')
+    public gpuData = this.createChartData('#22c55e')
 
     constructor(
         private statsService: StatsService,
@@ -222,6 +251,39 @@ export class ServerStatsFloatingPanelComponent implements OnInit, OnDestroy {
 
     get showDefaultIcons(): boolean {
         return this.config?.store?.plugin?.serverStats?.showDefaultIcons !== false;
+    }
+
+    get showGpu(): boolean {
+        return this.defaultMetrics.gpu !== false && this.currentStats?.gpu?.count > 0;
+    }
+
+    get gpuTooltip(): string {
+        const g = this.currentStats.gpu;
+        const parts = [`${Math.round(g.util)}% util`];
+        if (g.memTotal > 0) parts.push(`VRAM ${formatMiB(g.memUsed)} / ${formatMiB(g.memTotal)}`);
+        if (g.temp > 0) parts.push(`${Math.round(g.temp)}°C`);
+        return `${g.name || 'GPU'}${g.count > 1 ? ` ×${g.count}` : ''}\n${parts.join(' · ')}`;
+    }
+
+    get stale(): boolean {
+        return isStale(this.currentStats?.updatedAt, Math.max(1, this.config?.store?.plugin?.serverStats?.defaultInterval || 3));
+    }
+
+    get freshnessText(): string {
+        const at = this.currentStats?.updatedAt;
+        if (!at) return '';
+        const ago = Math.max(0, Math.round((Date.now() - at) / 1000));
+        return `${this.stale ? 'Stale' : 'Live'} · updated ${ago}s ago`;
+    }
+
+    heatColor(celsius: number): string { return tempColor(celsius) }
+    mib(value: number): string { return formatMiB(value) }
+
+    private setDoughnut(chart: ChartData<'doughnut'>, pct: number): ChartData<'doughnut'> {
+        const v = Math.min(100, Math.max(0, pct || 0));
+        chart.datasets[0].data = [v, 100 - v];
+        chart.datasets[0].backgroundColor = [usageColor(v), 'rgba(255,255,255,0.1)'];
+        return { ...chart };
     }
 
     private createChartData(color: string): ChartData<'doughnut'> {
@@ -485,12 +547,10 @@ export class ServerStatsFloatingPanelComponent implements OnInit, OnDestroy {
         this.currentStats = stats
         
         // 更新基础图表
-        this.cpuData.datasets[0].data = [stats.cpu, 100 - stats.cpu]
-        this.memData.datasets[0].data = [stats.mem, 100 - stats.mem]
-        this.diskData.datasets[0].data = [stats.disk, 100 - stats.disk]
-        this.cpuData = { ...this.cpuData }
-        this.memData = { ...this.memData }
-        this.diskData = { ...this.diskData }
+        this.cpuData = this.setDoughnut(this.cpuData, stats.cpu)
+        this.memData = this.setDoughnut(this.memData, stats.mem)
+        this.diskData = this.setDoughnut(this.diskData, stats.disk)
+        this.gpuData = this.setDoughnut(this.gpuData, stats.gpu?.util)
 
         // 更新自定义图表
         if (stats.custom && Array.isArray(stats.custom)) {

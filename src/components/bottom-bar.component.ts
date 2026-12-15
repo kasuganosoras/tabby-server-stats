@@ -3,21 +3,24 @@ import { DomSanitizer, SafeUrl } from '@angular/platform-browser'
 import { Subscription } from 'rxjs'
 import { AppService, ConfigService } from 'tabby-core'
 import { StatsService } from '../services/stats.service'
-import { CustomMetric, evaluateColor, formatFontAwesomeIcon, getSvgPresetPath, isUrlOrDataUri, isFaIcon, DEFAULT_METRIC_ICONS } from '../config'
+import { CustomMetric, evaluateColor, formatFontAwesomeIcon, getSvgPresetPath, isUrlOrDataUri, isFaIcon, isStale, tempColor, usageColor, DEFAULT_METRIC_ICONS } from '../config'
+import { formatMiB } from '../gpu'
 
 @Component({
     selector: 'server-stats-bottom-bar',
     template: `
         <div class="stats-container" 
              *ngIf="visible"
+             [class.stale]="stale"
              [style.background]="styleConfig.background">
+            <span class="live-dot" *ngIf="!loading" [title]="freshnessText"></span>
             <div class="stat-section" *ngIf="loading">
                 <div class="loading-text">Loading...</div>
             </div>
             
             <ng-container *ngIf="!loading">
                 <ng-container *ngIf="defaultMetrics.cpu">
-                    <div class="stat-section">
+                    <div class="stat-section" [title]="('CPU' | translate) + ' ' + (currentStats.cpu | number:'1.1-1') + '%'">
                         <div class="stat-label">
                             <i *ngIf="showDefaultIcons" [class]="getIconClass(defaultIcons.cpu)" style="font-size: 11px;"></i>
                             <span>{{ 'CPU' | translate }}</span>
@@ -33,7 +36,7 @@ import { CustomMetric, evaluateColor, formatFontAwesomeIcon, getSvgPresetPath, i
                 </ng-container>
 
                 <ng-container *ngIf="defaultMetrics.ram">
-                    <div class="stat-section">
+                    <div class="stat-section" [title]="('RAM' | translate) + ' ' + (currentStats.mem | number:'1.1-1') + '%'">
                         <div class="stat-label">
                             <i *ngIf="showDefaultIcons" [class]="getIconClass(defaultIcons.ram)" style="font-size: 11px;"></i>
                             <span>{{ 'RAM' | translate }}</span>
@@ -48,8 +51,27 @@ import { CustomMetric, evaluateColor, formatFontAwesomeIcon, getSvgPresetPath, i
                     <div class="stat-separator"></div>
                 </ng-container>
 
+                <ng-container *ngIf="showGpu">
+                    <div class="stat-section" [title]="gpuTooltip">
+                        <div class="stat-label">
+                            <i *ngIf="showDefaultIcons" [class]="getIconClass(defaultIcons.gpu)" style="font-size: 11px;"></i>
+                            <span>{{ 'GPU' | translate }}</span>
+                            <span class="stat-badge" *ngIf="currentStats.gpu.count > 1">×{{ currentStats.gpu.count }}</span>
+                        </div>
+                        <div class="stat-content">
+                            <div class="progress-bar-container">
+                                <div class="progress-bar" [style.width.%]="currentStats.gpu.util" [style.background-color]="levelColor(currentStats.gpu.util)"></div>
+                            </div>
+                            <div class="stat-value">{{ currentStats.gpu.util | number:'1.0-0' }}%</div>
+                            <div class="stat-sub" *ngIf="currentStats.gpu.memTotal > 0">{{ mib(currentStats.gpu.memUsed) }}/{{ mib(currentStats.gpu.memTotal) }}</div>
+                            <div class="stat-sub" *ngIf="currentStats.gpu.temp > 0" [style.color]="heatColor(currentStats.gpu.temp)">{{ currentStats.gpu.temp | number:'1.0-0' }}°C</div>
+                        </div>
+                    </div>
+                    <div class="stat-separator"></div>
+                </ng-container>
+
                 <ng-container *ngIf="defaultMetrics.disk">
-                    <div class="stat-section">
+                    <div class="stat-section" [title]="('DISK' | translate) + ' / ' + (currentStats.disk | number:'1.0-0') + '%'">
                         <div class="stat-label">
                             <i *ngIf="showDefaultIcons" [class]="getIconClass(defaultIcons.disk)" style="font-size: 11px;"></i>
                             <span>{{ 'DISK' | translate }}</span>
@@ -144,8 +166,19 @@ import { CustomMetric, evaluateColor, formatFontAwesomeIcon, getSvgPresetPath, i
             user-select: none;
             font-size: 11px;
             min-height: 26px;
+            font-variant-numeric: tabular-nums;
+            transition: opacity 0.3s ease;
         }
-        .stat-section { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; height: 20px; }
+        .stat-section { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; height: 20px; padding: 0 4px; margin: 0 -4px; border-radius: 4px; transition: background-color 0.15s ease, opacity 0.3s ease; }
+        .stat-section:hover { background-color: rgba(255,255,255,0.07); }
+        .stale .stat-section { opacity: 0.5; }
+        .live-dot { width: 6px; height: 6px; border-radius: 50%; background: #22c55e; flex: 0 0 6px; position: relative; }
+        .live-dot::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: inherit; animation: live-ping 2s cubic-bezier(0, 0, 0.2, 1) infinite; }
+        .stale .live-dot { background: #f59e0b; }
+        .stale .live-dot::after { animation: none; }
+        @keyframes live-ping { 0% { transform: scale(1); opacity: 0.6; } 80%, 100% { transform: scale(2.6); opacity: 0; } }
+        .stat-badge { font-size: 9px; padding: 0 3px; border-radius: 3px; background: rgba(255,255,255,0.12); color: rgba(255,255,255,0.75); }
+        .stat-sub { font-family: monospace; font-size: 10px; color: rgba(255,255,255,0.55); white-space: nowrap; }
         .stat-label { font-weight: 500; color: rgba(255,255,255,0.7); font-size: 11px; line-height: 1; min-width: 14px; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
         .stat-label .metric-icon {
             width: 12px !important;
@@ -160,7 +193,7 @@ import { CustomMetric, evaluateColor, formatFontAwesomeIcon, getSvgPresetPath, i
         .stat-label .metric-icon-fa { font-size: 11px; line-height: 1; }
         .stat-content { display: inline-flex; align-items: center; gap: 6px; height: 100%; }
         .progress-bar-container { height: 7px; background-color: rgba(255,255,255,0.15); border-radius: 4px; overflow: hidden; width: 50px; display: inline-flex; align-items: center; box-shadow: inset 0 1px 2px rgba(0,0,0,0.35); }
-        .progress-bar { height: 100%; transition: width 0.3s ease, background-color 0.3s ease; border-radius: 0; }
+        .progress-bar { height: 100%; transition: width 0.6s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.4s ease; border-radius: 4px; background-image: linear-gradient(90deg, rgba(255,255,255,0) 40%, rgba(255,255,255,0.28)); }
         .stat-value { font-family: monospace; font-size: 11px; font-weight: 600; color: rgba(255,255,255,0.9); line-height: 1; white-space: nowrap; text-align: left; max-width: 350px; overflow: hidden; text-overflow: ellipsis; display: inline-flex; align-items: center; }
         .stat-separator { width: 1px; height: 12px; background-color: rgba(255,255,255,0.18); margin: 0 2px; align-self: center; flex: 0 0 1px; }
         .text-muted { color: rgba(255, 255, 255, 0.4) !important; }
@@ -171,6 +204,10 @@ import { CustomMetric, evaluateColor, formatFontAwesomeIcon, getSvgPresetPath, i
         .download { color: #2ecc71; }
         .upload { color: #e74c3c; }
         .loading-text { color: rgba(255,255,255,0.6); font-size: 10px; font-style: italic; }
+        @media (prefers-reduced-motion: reduce) {
+            .progress-bar, .stat-section, .stats-container { transition: none; }
+            .live-dot::after { animation: none; }
+        }
     `]
 })
 export class ServerStatsBottomBarComponent implements OnInit, OnDestroy {
@@ -206,25 +243,38 @@ export class ServerStatsBottomBarComponent implements OnInit, OnDestroy {
         return this.config?.store?.plugin?.serverStats?.showDefaultIcons !== false;
     }
 
-    getCpuColor(): string {
-        const cpu = this.currentStats.cpu;
-        if (cpu < 50) return '#2ecc71';
-        if (cpu < 80) return '#f1c40f';
-        return '#e74c3c';
+    getCpuColor(): string { return usageColor(this.currentStats.cpu) }
+    getMemColor(): string { return usageColor(this.currentStats.mem) }
+    getDiskColor(): string { return usageColor(this.currentStats.disk) }
+    levelColor(pct: number): string { return usageColor(pct) }
+    heatColor(celsius: number): string { return tempColor(celsius) }
+    mib(value: number): string { return formatMiB(value) }
+
+    get showGpu(): boolean {
+        return this.defaultMetrics.gpu !== false && this.currentStats?.gpu?.count > 0;
     }
 
-    getMemColor(): string {
-        const mem = this.currentStats.mem;
-        if (mem < 50) return '#2ecc71';
-        if (mem < 80) return '#f1c40f';
-        return '#e74c3c';
+    get gpuTooltip(): string {
+        const g = this.currentStats.gpu;
+        const parts = [`${Math.round(g.util)}% util`];
+        if (g.memTotal > 0) parts.push(`VRAM ${formatMiB(g.memUsed)} / ${formatMiB(g.memTotal)}`);
+        if (g.temp > 0) parts.push(`${Math.round(g.temp)}°C`);
+        return `${g.name || 'GPU'}${g.count > 1 ? ` ×${g.count}` : ''}\n${parts.join(' · ')}`;
     }
 
-    getDiskColor(): string {
-        const disk = this.currentStats.disk;
-        if (disk < 50) return '#2ecc71';
-        if (disk < 80) return '#3498db';
-        return '#e74c3c';
+    private get refreshInterval(): number {
+        return Math.max(1, this.config?.store?.plugin?.serverStats?.defaultInterval || 3);
+    }
+
+    get stale(): boolean {
+        return isStale(this.currentStats?.updatedAt, this.refreshInterval);
+    }
+
+    get freshnessText(): string {
+        const at = this.currentStats?.updatedAt;
+        if (!at) return 'Waiting for data';
+        const ago = Math.max(0, Math.round((Date.now() - at) / 1000));
+        return `${this.stale ? 'Stale' : 'Live'} · updated ${ago}s ago`;
     }
 
     bindToSession(session: any) {

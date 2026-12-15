@@ -7,6 +7,8 @@ A plugin for [Tabby Terminal](https://github.com/Eugeny/tabby) that displays rea
 ## **Features**
 
 * **Real-time Monitoring**: Displays CPU usage, RAM usage, Disk usage, and Network upload/download speeds out of the box.  
+* **Built-in GPU Stats**: Utilization, VRAM used/total and temperature for NVIDIA (`nvidia-smi`) and AMD (`amdgpu` sysfs) GPUs, aggregated across multiple GPUs. Hidden automatically on hosts without a GPU.  
+* **Live / Stale Indicator**: A pulsing dot shows live data; the bar dims when the last update is older than three refresh cycles. Hover any metric for details.  
 * **Custom Metrics Engine**: Define your own metrics using shell commands (e.g., GPU usage, Temperature, Docker container count).  
   * **Parallel Subshell Execution**: Metrics run concurrently in non-blocking subshells with streaming output so slow commands don't block fast ones.  
   * **Individual Intervals & Timeouts**: Set custom refresh intervals and timeouts per metric.  

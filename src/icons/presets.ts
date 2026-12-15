@@ -87,7 +87,8 @@ export const DEFAULT_METRIC_ICONS = {
     cpu: 'microchip',
     ram: 'memory',
     disk: 'hdd',
-    net: 'network-wired'
+    net: 'network-wired',
+    gpu: 'cube'
 } as const;
 
 export const POPULAR_ICON_PRESETS = [

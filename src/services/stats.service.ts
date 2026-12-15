@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core'
 import { ConfigService } from 'tabby-core'
 import { CustomMetric } from '../config'
+import { EMPTY_GPU, GPU_STATS_COMMAND, GpuStats, parseGpuLine } from '../gpu'
 import { exec } from 'child_process'
 import { Subject } from 'rxjs'
 import * as fs from 'fs'
@@ -39,8 +40,19 @@ interface MetricState {
 interface SessionCache {
     lastBaseFetch: number
     lastBaseSuccess: number
-    baseStats: { cpu: number; mem: number; disk: number; netRx: number; netTx: number }
+    baseStats: { cpu: number; mem: number; disk: number; netRx: number; netTx: number; gpu: GpuStats }
     metricStates: Map<string, MetricState>
+}
+
+function snapshot(cache: SessionCache, customMetrics: CustomMetric[]): any {
+    return {
+        ...cache.baseStats,
+        updatedAt: cache.lastBaseSuccess,
+        custom: customMetrics.map(m => ({
+            id: m.id,
+            value: cache.metricStates.get(m.id)?.value ?? '-'
+        }))
+    };
 }
 
 @Injectable({ providedIn: 'root' })
@@ -84,7 +96,7 @@ export class StatsService {
             cache = {
                 lastBaseFetch: 0,
                 lastBaseSuccess: 0,
-                baseStats: { cpu: 0, mem: 0, disk: 0, netRx: 0, netTx: 0 },
+                baseStats: { cpu: 0, mem: 0, disk: 0, netRx: 0, netTx: 0, gpu: { ...EMPTY_GPU } },
                 metricStates: new Map<string, MetricState>()
             };
             this.serverCaches.set(key, cache);
@@ -98,14 +110,7 @@ export class StatsService {
         const cache = this.serverCaches.get(key);
         if (!cache || (cache.lastBaseFetch === 0 && cache.metricStates.size === 0)) return null;
         const conf = this.config?.store?.plugin?.serverStats || {};
-        const customMetrics: CustomMetric[] = conf.customMetrics || [];
-        return {
-            ...cache.baseStats,
-            custom: customMetrics.map(m => ({
-                id: m.id,
-                value: cache.metricStates.get(m.id)?.value ?? '-'
-            }))
-        };
+        return snapshot(cache, conf.customMetrics || []);
     }
 
     isPlatformSupport(session: any): boolean {
@@ -135,19 +140,18 @@ export class StatsService {
         const now = Date.now();
         const conf = this.config?.store?.plugin?.serverStats || {};
         const defaultInterval = Math.max(1, conf.defaultInterval || 3);
-        const defaultMetrics = conf.defaultMetrics || { cpu: true, ram: true, disk: true, net: true };
+        const defaultMetrics = conf.defaultMetrics || { cpu: true, ram: true, disk: true, net: true, gpu: true };
         const isAnyDefaultMetricEnabled = Boolean(defaultMetrics.cpu || defaultMetrics.ram || defaultMetrics.disk || defaultMetrics.net);
+        // GPU rides on the base cycle, so users who turned every default metric off (custom-only) get no GPU probe either.
+        const isGpuEnabled = defaultMetrics.gpu !== false && isAnyDefaultMetricEnabled;
+        if (!isGpuEnabled && cache.baseStats.gpu.count) {
+            cache.baseStats = { ...cache.baseStats, gpu: { ...EMPTY_GPU } };
+        }
         const customMetrics: CustomMetric[] = conf.customMetrics || [];
 
         // If another request is currently running for this server, return current stats immediately
         if (this.fetchGuards.get(serverKey)) {
-            return {
-                ...cache.baseStats,
-                custom: customMetrics.map(m => ({
-                    id: m.id,
-                    value: cache.metricStates.get(m.id)?.value ?? '-'
-                }))
-            };
+            return snapshot(cache, customMetrics);
         }
 
         const sshClient = session.ssh && session.ssh.ssh ? session.ssh.ssh : null;
@@ -202,13 +206,7 @@ export class StatsService {
 
         // If neither base nor any custom metric is due, return cached data without firing SSH command
         if (!isBaseDue && dueCustomMetrics.length === 0) {
-            return {
-                ...cache.baseStats,
-                custom: customMetrics.map(m => ({
-                    id: m.id,
-                    value: cache.metricStates.get(m.id)?.value ?? '-'
-                }))
-            };
+            return snapshot(cache, customMetrics);
         }
 
         this.fetchGuards.set(serverKey, true);
@@ -228,16 +226,7 @@ export class StatsService {
         logDebug(`[fetchStats] Server: ${serverKey}, baseDue=${isBaseDue}, dueMetrics=[${dueCustomMetrics.map(m => m.label || m.id).join(', ')}]`);
 
         const emitCurrentStats = () => {
-            this.statsUpdated$.next({
-                serverKey,
-                stats: {
-                    ...cache.baseStats,
-                    custom: customMetrics.map(m => ({
-                        id: m.id,
-                        value: cache.metricStates.get(m.id)?.value ?? '-'
-                    }))
-                }
-            });
+            this.statsUpdated$.next({ serverKey, stats: snapshot(cache, customMetrics) });
         };
 
         const onStreamingBuffer = (currentBuffer: string) => {
@@ -251,7 +240,8 @@ export class StatsService {
                         netRx: parseFloat(match[2]) || 0,
                         netTx: parseFloat(match[3]) || 0,
                         mem: parseFloat(match[4]) || 0,
-                        disk: parseFloat(match[5]) || 0
+                        disk: parseFloat(match[5]) || 0,
+                        gpu: cache.baseStats.gpu
                     };
                     cache.lastBaseSuccess = Date.now();
                     cache.lastBaseFetch = Date.now();
@@ -259,6 +249,15 @@ export class StatsService {
                         cache.baseStats = newBase;
                         updated = true;
                     }
+                }
+            }
+
+            if (isBaseDue && isGpuEnabled) {
+                const gpu = parseGpuLine(currentBuffer);
+                if (gpu && JSON.stringify(gpu) !== JSON.stringify(cache.baseStats.gpu)) {
+                    cache.baseStats = { ...cache.baseStats, gpu };
+                    // Before the first base line, emitting would flash CPU/RAM/DISK as 0%.
+                    updated = updated || cache.lastBaseSuccess > 0;
                 }
             }
 
@@ -339,6 +338,9 @@ export class StatsService {
             // Base stats (which contains sleep 1 for CPU diff) also runs concurrently in background
             if (isBaseDue) {
                 parts.push(`(\n${this.baseStatsCommand}\n) &`);
+                if (isGpuEnabled) {
+                    parts.push(`(\n${GPU_STATS_COMMAND}\n) &`);
+                }
             }
 
             parts.push('wait');
@@ -366,13 +368,7 @@ export class StatsService {
             logDebug(`[fetchStats:done] Server: ${serverKey}, summary: ` + 
                 customMetrics.map(m => `${m.label || m.id}=${cache.metricStates.get(m.id)?.value ?? '-'}`).join(' | '));
 
-            return {
-                ...cache.baseStats,
-                custom: customMetrics.map(m => ({
-                    id: m.id,
-                    value: cache.metricStates.get(m.id)?.value ?? '-'
-                }))
-            };
+            return snapshot(cache, customMetrics);
 
         } catch (e: any) {
             logDebug(`[fetchStats:error] Server: ${serverKey}, error: ${e?.message || e}`);
@@ -387,13 +383,7 @@ export class StatsService {
                     }
                 }
             }
-            return {
-                ...cache.baseStats,
-                custom: customMetrics.map(m => ({
-                    id: m.id,
-                    value: cache.metricStates.get(m.id)?.value ?? '-'
-                }))
-            };
+            return snapshot(cache, customMetrics);
         } finally {
             for (const m of dueCustomMetrics) {
                 const s = cache.metricStates.get(m.id);
